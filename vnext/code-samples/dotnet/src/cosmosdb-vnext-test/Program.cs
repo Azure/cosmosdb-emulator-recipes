@@ -24,7 +24,7 @@ public class TestDocument
 public class CosmosDbDemo
 {
     // Update these constants with your own Cosmos DB endpoint and key
-    private const string EndpointUrl = "http://localhost:8081";  // Use your actual endpoint and match protocol (http/https)
+    private const string EndpointUrl = "http://localhost:8082";  // Use your actual endpoint and match protocol (http/https)
     private const string PrimaryKey = "C2y6yDjf5/R+ob0N8A7Cgv30VRDJIWEHLM+4QDU5DE2nQ9nDuVTqobD4b8mGGyPMbIZnqyMsEcaGQy67XIw/Jw==";
     
     private CosmosClient cosmosClient;
@@ -63,6 +63,23 @@ public class CosmosDbDemo
                 ServerCertificateCustomValidationCallback = (sender, cert, chain, sslPolicyErrors) => true
             })
         });
+
+        /*
+        CosmosClientOptions options = new ()
+        {
+            HttpClientFactory = () => new HttpClient(new HttpClientHandler()
+            {
+                ServerCertificateCustomValidationCallback = HttpClientHandler.DangerousAcceptAnyServerCertificateValidator
+            }),
+            ConnectionMode = ConnectionMode.Gateway,
+        };
+
+        cosmosClient = new(
+            accountEndpoint: "https://localhost:8081/",
+            authKeyOrResourceToken: "C2y6yDjf5/R+ob0N8A7Cgv30VRDJIWEHLM+4QDU5DE2nQ9nDuVTqobD4b8mGGyPMbIZnqyMsEcaGQy67XIw/Jw==",
+            clientOptions: options
+        );
+        */
     }
 
     private async Task RunDemoAsync()
@@ -111,6 +128,9 @@ public class CosmosDbDemo
 
         Console.WriteLine("\nRunning Change Feed Demo...");
         await RunChangeFeedDemoAsync(container);
+
+        Console.WriteLine("\nRunning Patch Operations Demo...");
+        await RunPatchOperationsDemoAsync(container);
 
         Console.WriteLine("Cleaning up...");
         await database.DeleteAsync();
@@ -590,5 +610,228 @@ public class CosmosDbDemo
         
         Console.WriteLine($"Completed draining change feed - Total: {allChanges.Count} documents, {pageCount} pages");
         return allChanges;
+    }
+
+    private async Task RunPatchOperationsDemoAsync(Container container)
+    {
+        Console.WriteLine("=== Patch Operations Demo ===");
+        
+        // Create a document with initial data for patch operations
+        string documentId = Guid.NewGuid().ToString();
+        string partitionKey = "patch-test";
+        string queryField = "patch-field";
+        
+        Console.WriteLine("Creating initial document for patch operations...");
+        
+        // Create a more complex document structure for patch testing
+        dynamic initialDocument = new
+        {
+            id = documentId,
+            name = "John Doe",
+            age = 30,
+            score = 100,
+            hobbies = new[] { "reading", "swimming" },
+            address = new { city = "Seattle", state = "WA" },
+            inventory = new { quantity = 50, price = 25.99 },
+            stats = new { views = 1000, likes = 75 },
+            pk = partitionKey,
+            queryfield = queryField
+        };
+        
+        // Create hierarchical partition key
+        PartitionKey hierarchicalPK = new PartitionKeyBuilder()
+            .Add(partitionKey)
+            .Add(queryField)
+            .Build();
+        
+        // Create the document
+        var createResponse = await container.CreateItemAsync(initialDocument, hierarchicalPK);
+        Console.WriteLine($"Created initial document - Status: {createResponse.StatusCode}");
+        
+        // Read and display the initial document
+        var readResponse = await container.ReadItemAsync<dynamic>(documentId, hierarchicalPK);
+        Console.WriteLine($"Initial document: {JsonConvert.SerializeObject(readResponse.Resource, Formatting.Indented)}");
+        
+        // 1. Test PATCH: Replace operation
+        Console.WriteLine("\n1. Testing PATCH Replace operation (name: John Doe -> Jane Doe)...");
+        var replaceOperations = new[]
+        {
+            PatchOperation.Replace("/name", "Jane Doe")
+        };
+        
+        ItemResponse<dynamic> replaceResponse = await container.PatchItemAsync<dynamic>(
+            id: documentId,
+            partitionKey: hierarchicalPK,
+            patchOperations: replaceOperations);
+        
+        Console.WriteLine($"Replace operation - Status: {replaceResponse.StatusCode}");
+        Console.WriteLine($"Updated document: {JsonConvert.SerializeObject(replaceResponse.Resource, Formatting.Indented)}");
+        
+        // 2. Test PATCH: Add operation
+        Console.WriteLine("\n2. Testing PATCH Add operation (adding email field)...");
+        var addOperations = new[]
+        {
+            PatchOperation.Add("/email", "jane.doe@example.com")
+        };
+        
+        ItemResponse<dynamic> addResponse = await container.PatchItemAsync<dynamic>(
+            id: documentId,
+            partitionKey: hierarchicalPK,
+            patchOperations: addOperations);
+        
+        Console.WriteLine($"Add operation - Status: {addResponse.StatusCode}");
+        Console.WriteLine($"Updated document: {JsonConvert.SerializeObject(addResponse.Resource, Formatting.Indented)}");
+        
+        // 3. Test PATCH: Remove operation
+        Console.WriteLine("\n3. Testing PATCH Remove operation (removing age field)...");
+        var removeOperations = new[]
+        {
+            PatchOperation.Remove("/age")
+        };
+        
+        ItemResponse<dynamic> removeResponse = await container.PatchItemAsync<dynamic>(
+            id: documentId,
+            partitionKey: hierarchicalPK,
+            patchOperations: removeOperations);
+        
+        Console.WriteLine($"Remove operation - Status: {removeResponse.StatusCode}");
+        Console.WriteLine($"Updated document: {JsonConvert.SerializeObject(removeResponse.Resource, Formatting.Indented)}");
+        
+        // 4. Test PATCH: Array operations (add to array)
+        Console.WriteLine("\n4. Testing PATCH Array operations (adding 'hiking' to hobbies)...");
+        var arrayOperations = new[]
+        {
+            PatchOperation.Add("/hobbies/-", "hiking")
+        };
+        
+        ItemResponse<dynamic> arrayResponse = await container.PatchItemAsync<dynamic>(
+            id: documentId,
+            partitionKey: hierarchicalPK,
+            patchOperations: arrayOperations);
+        
+        Console.WriteLine($"Array add operation - Status: {arrayResponse.StatusCode}");
+        Console.WriteLine($"Updated document: {JsonConvert.SerializeObject(arrayResponse.Resource, Formatting.Indented)}");
+        
+        // 5. Test PATCH: Nested object operations
+        Console.WriteLine("\n5. Testing PATCH Nested object operations (adding zipcode to address)...");
+        var nestedOperations = new[]
+        {
+            PatchOperation.Add("/address/zipcode", "98101")
+        };
+        
+        ItemResponse<dynamic> nestedResponse = await container.PatchItemAsync<dynamic>(
+            id: documentId,
+            partitionKey: hierarchicalPK,
+            patchOperations: nestedOperations);
+        
+        Console.WriteLine($"Nested object operation - Status: {nestedResponse.StatusCode}");
+        Console.WriteLine($"Updated document: {JsonConvert.SerializeObject(nestedResponse.Resource, Formatting.Indented)}");
+        
+        // 6. Test PATCH: Multiple operations in a single request
+        Console.WriteLine("\n6. Testing PATCH Multiple operations (replace city + remove first hobby)...");
+        var multiOperations = new[]
+        {
+            PatchOperation.Replace("/address/city", "Redmond"),
+            PatchOperation.Remove("/hobbies/0")
+        };
+        
+        ItemResponse<dynamic> multiResponse = await container.PatchItemAsync<dynamic>(
+            id: documentId,
+            partitionKey: hierarchicalPK,
+            patchOperations: multiOperations);
+        
+        Console.WriteLine($"Multiple operations - Status: {multiResponse.StatusCode}");
+        Console.WriteLine($"Final document: {JsonConvert.SerializeObject(multiResponse.Resource, Formatting.Indented)}");
+        
+        // 7. Test PATCH: Conditional patch with filter predicate
+        Console.WriteLine("\n7. Testing PATCH with conditional filter (only if name is 'Jane Doe')...");
+        var conditionalOperations = new[]
+        {
+            PatchOperation.Add("/status", "verified")
+        };
+        
+        var patchOptions = new PatchItemRequestOptions
+        {
+            FilterPredicate = "FROM c WHERE c.name = 'Jane Doe'"
+        };
+        
+        try
+        {
+            ItemResponse<dynamic> conditionalResponse = await container.PatchItemAsync<dynamic>(
+                id: documentId,
+                partitionKey: hierarchicalPK,
+                patchOperations: conditionalOperations,
+                requestOptions: patchOptions);
+            
+            Console.WriteLine($"Conditional patch operation - Status: {conditionalResponse.StatusCode}");
+            Console.WriteLine($"Document after conditional patch: {JsonConvert.SerializeObject(conditionalResponse.Resource, Formatting.Indented)}");
+        }
+        catch (CosmosException ex) when (ex.StatusCode == HttpStatusCode.PreconditionFailed)
+        {
+            Console.WriteLine("Conditional patch failed - predicate condition not met");
+        }
+        
+        // Verify current document state before Test 8
+        Console.WriteLine("\nVerifying current document name before Test 8...");
+        var currentDoc = await container.ReadItemAsync<dynamic>(documentId, hierarchicalPK);
+        Console.WriteLine($"Current document name: '{currentDoc.Resource.name}'");
+        
+        // 8. Test PATCH: Conditional patch that should NOT modify the document
+        Console.WriteLine("\n8. Testing PATCH with failing conditional filter (name = 'Wrong Name')...");
+        Console.WriteLine("Expected behavior: Should return 200 OK but NO changes should be made");
+        
+        // Read current document state before patch
+        var beforePatch = await container.ReadItemAsync<dynamic>(documentId, hierarchicalPK);
+        string nameBefore = beforePatch.Resource.name;
+        bool hadFieldBefore = beforePatch.Resource.shouldNotBeAdded != null;
+        
+        var failingConditionOperations = new[]
+        {
+            PatchOperation.Add("/shouldNotBeAdded", "this should fail")
+        };
+        
+        var failingPatchOptions = new PatchItemRequestOptions
+        {
+            FilterPredicate = "FROM c WHERE c.name = 'Wrong Name'"
+        };
+        
+        ItemResponse<dynamic> failingResponse = await container.PatchItemAsync<dynamic>(
+            id: documentId,
+            partitionKey: hierarchicalPK,
+            patchOperations: failingConditionOperations,
+            requestOptions: failingPatchOptions);
+        
+        Console.WriteLine($"Conditional patch completed - Status: {failingResponse.StatusCode}");
+        
+        // Check if the condition actually applied changes
+        bool hasNewField = failingResponse.Resource.shouldNotBeAdded != null;
+        string nameAfter = failingResponse.Resource.name;
+        
+        if (!hasNewField && nameAfter == nameBefore && !hadFieldBefore)
+        {
+            Console.WriteLine("CORRECT: Condition was false, no changes were made to the document");
+        }
+        else
+        {
+            Console.WriteLine("ISSUE: Condition should have been false, but changes were made!");
+            Console.WriteLine($"Field 'shouldNotBeAdded' exists: {hasNewField}");
+        }
+        
+        // 9. Test PATCH: Increment operations
+        Console.WriteLine("\n9. Testing PATCH Increment operations: Incrementing inventory quantity by 10");
+        var incrQuantityOperations = new[]
+        {
+            PatchOperation.Increment("/score", 10)
+        };
+        
+        ItemResponse<dynamic> incrQuantityResponse = await container.PatchItemAsync<dynamic>(
+            id: documentId,
+            partitionKey: hierarchicalPK,
+            patchOperations: incrQuantityOperations);
+        
+        Console.WriteLine($"Increment quantity operation - Status: {incrQuantityResponse.StatusCode}");
+        Console.WriteLine($"Updated document: {JsonConvert.SerializeObject(incrQuantityResponse.Resource, Formatting.Indented)}");
+        
+        Console.WriteLine("\nPatch Operations Demo completed successfully!");
     }
 }
